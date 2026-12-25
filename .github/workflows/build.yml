@@ -53,6 +53,11 @@ jobs:
           git -C km log --oneline -1
           cp -a km/vendor/. tree/vendor/
           cp -a km/kernel/msm-4.19/techpack/. tree/kernel/msm-4.19/techpack/
+          # 本分支公开源码漏了 3 个符号链接（同仓库其他分支 oppo/sm7250_t_13.0_k9 里都有，目标一致），补齐：
+          K=tree/kernel/msm-4.19
+          ln -sfn ../../../vendor/oplus/kernel/network $K/net/oplus_modules
+          ln -sfn ../../../../../vendor/oplus/kernel/wakelock_profiler $K/drivers/soc/oplus/owakelock
+          ln -sfn ../../../../../vendor/oplus/kernel/wakelock_profiler/oplus_wakelock_profiler.h $K/include/soc/oplus/oplus_wakelock_profiler.h
           echo "=== tree 顶层 ==="; ls tree; ls tree/vendor; ls tree/kernel/msm-4.19/techpack
           echo "=== 符号链接体检 ==="
           python3 - <<'EOF'
