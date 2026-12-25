@@ -2,7 +2,7 @@ name: build-reno4pro-kernel
 
 # 第1步（最小闭环）：OPPO 官方 Reno4 5G (SM7250/lito, 4.19.157) 源码
 #  + 原厂 /proc/config.gz 配置（仅关闭 MODULE_SIG_FORCE）
-#  + 原厂同代工具链 clang 10.0.7 (NDK r21e) + GNU binutils
+#  + 原厂同款工具链 Snapdragon LLVM 10.0.7 for Android NDK + GNU binutils
 #  -> 产出 arch/arm64/boot/Image、kernel.release、Module.symvers、System.map
 #
 # 目录布局必须模拟 OPPO 的 AOSP 树：内核树里的很多符号链接写死了
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     env:
-      # 与原厂 clang 10 配套：用 NDK 里的 LLVM 链接器/工具链（GNU ld 2.38 会把 .bss.rtic 放到 4GB 外/与 -shared 语义冲突）
+      # 用 SDCLANG 10.0.7 自带的 LLVM 链接器/工具链（GNU ld 2.38 会把 .bss.rtic 放到 4GB 外/与 -shared 语义冲突）
       KMAKE_TOOLS: LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf OBJSIZE=llvm-size STRIP=llvm-strip
 
     steps:
@@ -31,17 +31,20 @@ jobs:
           sudo apt-get install -y -qq bc bison flex libssl-dev device-tree-compiler \
             cpio zip unzip python3 rsync binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
 
-      - name: 下载 NDK r21e（clang 10.0.7，与原厂一致）
+      - name: 下载原厂同款工具链 Snapdragon LLVM 10.0.7 for Android NDK
         run: |
           set -e
-          NDKDIR=$RUNNER_TEMP/android-ndk-r21e
-          if [ ! -x "$NDKDIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
-            curl -fsSL -o $RUNNER_TEMP/ndk.zip \
-              https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
-            unzip -q $RUNNER_TEMP/ndk.zip -d $RUNNER_TEMP
+          SCDIR=$RUNNER_TEMP/sdclang
+          if [ ! -x "$SCDIR/bin/clang" ]; then
+            git clone --depth 1 https://github.com/sticpaper/Snapdragon-LLVM-ARM-Compiler-10.0.7-for-Android-NDK.git "$SCDIR"
           fi
-          echo "NDK=$NDKDIR" >> $GITHUB_ENV
-          $NDKDIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --version | head -2
+          echo "SDCLANG=$SCDIR" >> $GITHUB_ENV
+          "$SCDIR/bin/clang" --version | head -3
+          "$SCDIR/bin/clang" --version | grep -q "clang version 10.0.7 for Android NDK"
+          "$SCDIR/bin/ld.lld" --version | head -1
+          for t in llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-size llvm-strip ld.lld; do
+            test -x "$SCDIR/bin/$t" || { echo "missing $t"; exit 1; }
+          done
           aarch64-linux-gnu-ld --version | head -1
 
       - name: 按 AOSP 布局摆放 OPPO 官方源码（Reno4 5G 分支）+ modules/devicetree
@@ -92,7 +95,7 @@ jobs:
       - name: 套用原厂 /proc/config.gz 配置（仅关 MODULE_SIG_FORCE）+ olddefconfig
         run: |
           set -e
-          export PATH=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
+          export PATH=$SDCLANG/bin:$PATH
           K=$PWD/tree/kernel/msm-4.19
           mkdir -p out
           cp configs/reno4pro_stock.config out/.config
@@ -159,7 +162,7 @@ jobs:
       - name: 编译 Image
         run: |
           set -o pipefail
-          export PATH=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
+          export PATH=$SDCLANG/bin:$PATH
           K=$PWD/tree/kernel/msm-4.19
           time make -C $K O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- $KMAKE_TOOLS -j$(nproc) Image 2>&1 | tee build.log
