@@ -109,6 +109,23 @@ jobs:
           open(p, "w").write(s.replace(old, new))
           print("patched vendor mmc device_add_disk -> 3 args")
           EOF
+          # OPPO 外置网络模块用 LINUX_VERSION_CODE 判断 ip_route_me_harder 新 API，但本树 release 固定 4.19.157-perf+；
+          # 源码实际已带上游 4.19.325 的 (net, sk, skb[, addr_type]) 实现，这里直接改用新签名分支。
+          python3 - <<'EOF'
+          p = "tree/vendor/oplus/kernel/network/oplus_dns_hook/oplus_dns_hook.c"
+          s = open(p).read()
+          repl = [
+              ("if (ip_route_me_harder(state->net, rsp_skb, RTN_UNSPEC)) {",
+               "if (ip_route_me_harder(state->net, state->sk, rsp_skb, RTN_UNSPEC)) {"),
+              ("if (ip6_route_me_harder(state->net, rsp_skb)) {",
+               "if (ip6_route_me_harder(state->net, state->sk, rsp_skb)) {"),
+          ]
+          for old, new in repl:
+              assert s.count(old) == 1, (old, s.count(old))
+              s = s.replace(old, new)
+          open(p, "w").write(s)
+          print("patched vendor oplus_dns_hook to 4.19.325 route_me_harder API")
+          EOF
           # Android 构建里 soong_config 会把 oplus_native_features.mk 里的特性变量导出到环境，
           # 子目录 Makefile（mm/net/oufs 等）靠它们决定是否编入 OPPO 模块实现；独立构建必须手动导出，
           # 否则会只编 weak stub，链接时报 process_reclaim/router_boost/ufsf_* 等未定义
