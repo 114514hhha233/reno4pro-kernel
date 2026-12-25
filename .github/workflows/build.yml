@@ -133,6 +133,29 @@ jobs:
           print("patched gsi_write_channel_scratch CRC placeholder = 0")
           EOF
 
+      - name: 修补 vmlinux.lds.S：把 OPPO 的 .bss.rtic 段并入主 .bss（原脚本放在 STABS_DEBUG 之后，lld 下被放到地址 0 导致 selinux_state 等 ADR 重定位越界）
+        run: |
+          python3 - <<'EOF'
+          p = "tree/kernel/msm-4.19/arch/arm64/kernel/vmlinux.lds.S"
+          s = open(p).read()
+          old_tail = "\t.bss : {\t\t\t/* bss segment\t\t*/\n         RTIC_BSS\n\t}\n"
+          assert s.count(old_tail) == 1, s.count(old_tail)
+          s = s.replace(old_tail, "")
+          old_def = "#define RTIC_BSS\t\t\t\t\t\\\n"
+          assert s.count(old_def) == 1, s.count(old_def)
+          new_def = (
+              "#undef BSS_FIRST_SECTIONS\n"
+              "#define BSS_FIRST_SECTIONS \\\n"
+              "\t. = ALIGN(PAGE_SIZE); \\\n"
+              "\tKEEP(*(.bss.rtic)); \\\n"
+              "\t. = ALIGN(PAGE_SIZE);\n\n"
+              + old_def
+          )
+          s = s.replace(old_def, new_def, 1)
+          open(p, "w").write(s)
+          print("patched vmlinux.lds.S: .bss.rtic moved into main .bss")
+          EOF
+
       - name: 编译 Image
         run: |
           set -o pipefail
