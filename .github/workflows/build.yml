@@ -115,6 +115,24 @@ jobs:
           # 原厂 .ko vermagic 写死 4.19.157-perf+，release 必须完全一致
           test "$REL" = "4.19.157-perf+" || { echo "!! kernelrelease 与 4.19.157-perf+ 不符，停止"; exit 1; }
 
+      - name: 修补 gsi_write_channel_scratch 的 CRC 占位（genksyms 解析该 union 参数失败 → __crc_ 为未定义 weak；按传统 GNU ld 语义显式定为绝对值 0，保持 __kcrctab 并行布局）
+        run: |
+          python3 - <<'EOF'
+          p = "tree/kernel/msm-4.19/drivers/platform/msm/gsi/gsi.c"
+          s = open(p).read()
+          old = "EXPORT_SYMBOL(gsi_write_channel_scratch);"
+          new = (
+              '#ifdef CONFIG_MODVERSIONS\n'
+              '__asm__(".weak __crc_gsi_write_channel_scratch\\n"\n'
+              '        ".set __crc_gsi_write_channel_scratch, 0\\n");\n'
+              '#endif\n'
+              + old
+          )
+          assert s.count(old) == 1, s.count(old)
+          open(p, "w").write(s.replace(old, new))
+          print("patched gsi_write_channel_scratch CRC placeholder = 0")
+          EOF
+
       - name: 编译 Image
         run: |
           set -o pipefail
