@@ -58,10 +58,10 @@ jobs:
           mkdir -p "$GBIN"
           BASE=https://raw.githubusercontent.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/lineage-19.1/bin
           for t in ar as nm objcopy objdump readelf size strip elfedit; do
-            curl -fsSL -o "$GBIN/aarch64-linux-gnu-$t" "$BASE/aarch64-linux-android-$t"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$GBIN/aarch64-linux-gnu-$t" "$BASE/aarch64-linux-android-$t"
             chmod +x "$GBIN/aarch64-linux-gnu-$t"
           done
-          curl -fsSL -o "$GBIN/aarch64-linux-gnu-ld" "$BASE/aarch64-linux-android-ld.bfd"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$GBIN/aarch64-linux-gnu-ld" "$BASE/aarch64-linux-android-ld.bfd"
           chmod +x "$GBIN/aarch64-linux-gnu-ld"
           echo "GCC49=$RUNNER_TEMP/gcc49" >> $GITHUB_ENV
           "$GBIN/aarch64-linux-gnu-ld" --version | head -1
