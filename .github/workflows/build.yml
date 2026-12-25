@@ -17,6 +17,9 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
+    env:
+      # 与原厂 clang 10 配套：用 NDK 里的 LLVM 链接器/工具链（GNU ld 2.38 会把 .bss.rtic 放到 4GB 外/与 -shared 语义冲突）
+      KMAKE_TOOLS: LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf OBJSIZE=llvm-size STRIP=llvm-strip
 
     steps:
       - name: 取出本仓库
@@ -58,6 +61,18 @@ jobs:
           ln -sfn ../../../vendor/oplus/kernel/network $K/net/oplus_modules
           ln -sfn ../../../../../vendor/oplus/kernel/wakelock_profiler $K/drivers/soc/oplus/owakelock
           ln -sfn ../../../../../vendor/oplus/kernel/wakelock_profiler/oplus_wakelock_profiler.h $K/include/soc/oplus/oplus_wakelock_profiler.h
+          # Android 构建里 soong_config 会把 oplus_native_features.mk 里的特性变量导出到环境，
+          # 子目录 Makefile（mm/net/oufs 等）靠它们决定是否编入 OPPO 模块实现；独立构建必须手动导出，
+          # 否则会只编 weak stub，链接时报 process_reclaim/router_boost/ufsf_* 等未定义
+          python3 - <<'EOF' >> "$GITHUB_ENV"
+          import re, sys
+          n=0
+          for ln in open("tree/kernel/msm-4.19/oplus_native_features.mk", errors="ignore"):
+              m=re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)$', ln.strip())
+              if m:
+                  print(f"{m.group(1)}={m.group(2)}"); n+=1
+          print(f"exported {n} feature vars from oplus_native_features.mk", file=sys.stderr)
+          EOF
           echo "=== tree 顶层 ==="; ls tree; ls tree/vendor; ls tree/kernel/msm-4.19/techpack
           echo "=== 符号链接体检 ==="
           python3 - <<'EOF'
@@ -106,7 +121,7 @@ jobs:
           export PATH=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
           K=$PWD/tree/kernel/msm-4.19
           time make -C $K O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image 2>&1 | tee build.log
+            CROSS_COMPILE=aarch64-linux-gnu- $KMAKE_TOOLS -j$(nproc) Image 2>&1 | tee build.log
           ls -la out/arch/arm64/boot/Image
 
       - name: 自检产物
