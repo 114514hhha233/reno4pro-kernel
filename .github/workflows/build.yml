@@ -56,12 +56,26 @@ jobs:
           set -e
           GBIN=$RUNNER_TEMP/gcc49/bin
           mkdir -p "$GBIN"
-          BASE=https://raw.githubusercontent.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/lineage-19.1/bin
+          REL=android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/lineage-19.1/bin
+          BR=lineage-19.1
+          fetch() { # $1 = remote filename, $2 = local filename
+            rm -f "$GBIN/$2"
+            for base in \
+              "https://raw.githubusercontent.com/LineageOS/$REL" \
+              "https://cdn.jsdelivr.net/gh/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9@$BR/bin" \
+              "https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/raw/$BR/bin"; do
+              echo "fetch $1 from $base"
+              if curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$GBIN/$2" "$base/$1" && [ -s "$GBIN/$2" ]; then
+                return 0
+              fi
+            done
+            return 1
+          }
           for t in ar as nm objcopy objdump readelf size strip elfedit; do
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$GBIN/aarch64-linux-gnu-$t" "$BASE/aarch64-linux-android-$t"
+            fetch "aarch64-linux-android-$t" "aarch64-linux-gnu-$t"
             chmod +x "$GBIN/aarch64-linux-gnu-$t"
           done
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$GBIN/aarch64-linux-gnu-ld" "$BASE/aarch64-linux-android-ld.bfd"
+          fetch aarch64-linux-android-ld.bfd aarch64-linux-gnu-ld
           chmod +x "$GBIN/aarch64-linux-gnu-ld"
           echo "GCC49=$RUNNER_TEMP/gcc49" >> $GITHUB_ENV
           "$GBIN/aarch64-linux-gnu-ld" --version | head -1
