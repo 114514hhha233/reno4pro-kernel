@@ -4,6 +4,10 @@ name: build-reno4pro-kernel
 #  + 原厂 /proc/config.gz 配置（仅关闭 MODULE_SIG_FORCE）
 #  + 原厂同代工具链 clang 10.0.7 (NDK r21e) + GNU binutils
 #  -> 产出 arch/arm64/boot/Image、kernel.release、Module.symvers、System.map
+#
+# 目录布局必须模拟 OPPO 的 AOSP 树：内核树里的很多符号链接写死了
+# ../../../../../vendor/oplus/... （从 kernel/msm-4.19/... 往上 5~6 级到 <aosp> 根），
+# 所以这里搭成 tree/kernel/msm-4.19 + tree/vendor/{oplus,qcom}。
 on:
   workflow_dispatch:
   push:
@@ -24,8 +28,7 @@ jobs:
           sudo apt-get install -y -qq bc bison flex libssl-dev device-tree-compiler \
             cpio zip unzip python3 rsync binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
 
-      - name: 下载 NDK r21e（clang 10.0.7，与原厂一致）并缓存
-        id: ndk
+      - name: 下载 NDK r21e（clang 10.0.7，与原厂一致）
         run: |
           set -e
           NDKDIR=$RUNNER_TEMP/android-ndk-r21e
@@ -38,41 +41,52 @@ jobs:
           $NDKDIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --version | head -2
           aarch64-linux-gnu-ld --version | head -1
 
-      - name: 拉取 OPPO 官方源码（Reno4 5G 分支）与 modules/devicetree 仓库
+      - name: 按 AOSP 布局摆放 OPPO 官方源码（Reno4 5G 分支）+ modules/devicetree
         run: |
           set -e
+          mkdir -p tree/kernel tree/vendor
           git clone --depth 1 -b oppo/sm7250_s_12.1_reno4_5g \
-            https://github.com/oppo-source/android_kernel_oppo_sm7250.git k
+            https://github.com/oppo-source/android_kernel_oppo_sm7250.git tree/kernel/msm-4.19
           git clone --depth 1 -b oppo/sm7250_s_12.1_reno4_5g \
             https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm7250.git km
-          git -C k log --oneline -1
+          git -C tree/kernel/msm-4.19 log --oneline -1
           git -C km log --oneline -1
-          du -sh k km
-
-      - name: 把 modules 仓库里的 techpack（display/audio/camera/video）并入内核树
-        run: |
-          set -e
-          cp -a km/kernel/msm-4.19/techpack/. k/techpack/
-          echo "=== k/techpack ==="; ls k/techpack
-          echo "=== techpack/stub 保留 ==="; ls k/techpack/stub
+          cp -a km/vendor/. tree/vendor/
+          cp -a km/kernel/msm-4.19/techpack/. tree/kernel/msm-4.19/techpack/
+          echo "=== tree 顶层 ==="; ls tree; ls tree/vendor; ls tree/kernel/msm-4.19/techpack
+          echo "=== 符号链接体检 ==="
+          python3 - <<'EOF'
+          import os
+          root='tree/kernel/msm-4.19'
+          bad=[]; ok=0
+          for dp,dns,fns in os.walk(root):
+              for n in dns+fns:
+                  p=os.path.join(dp,n)
+                  if os.path.islink(p):
+                      if os.path.exists(p): ok+=1
+                      else: bad.append(os.path.relpath(p,root)+' -> '+os.readlink(p))
+          print('symlinks ok:',ok,'broken:',len(bad))
+          for b in bad: print('  BROKEN', b)
+          EOF
 
       - name: 套用原厂 /proc/config.gz 配置（仅关 MODULE_SIG_FORCE）+ olddefconfig
         run: |
           set -e
           export PATH=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
+          K=$PWD/tree/kernel/msm-4.19
           mkdir -p out
           cp configs/reno4pro_stock.config out/.config
           sed -i 's/^CONFIG_MODULE_SIG_FORCE=y/# CONFIG_MODULE_SIG_FORCE is not set/' out/.config
-          make -C k O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+          make -C $K O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- olddefconfig 2>&1 | tee olddefconfig.log
           echo "=== config diff (stock -> final) ==="
           diff -u configs/reno4pro_stock.config out/.config | head -400 || true
           echo "=== key options ==="
           grep -E "^(# )?CONFIG_(MODULE_SIG_FORCE|MODULE_SIG|MODVERSIONS|LOCALVERSION|CC_IS_CLANG|CLANG_VERSION)" out/.config || true
           echo "=== kernelrelease ==="
-          make -C k O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- kernelrelease 2>&1 | tee kernelrelease.txt
-          REL=$(tail -1 kernelrelease.txt)
+          REL=$(make -s --no-print-directory -C $K O=$PWD/out ARCH=arm64 CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- kernelrelease | tail -1)
+          echo "$REL" > kernelrelease.txt
           echo "REL=[$REL]"
           # 原厂 .ko vermagic 写死 4.19.157-perf+，release 必须完全一致
           test "$REL" = "4.19.157-perf+" || { echo "!! kernelrelease 与 4.19.157-perf+ 不符，停止"; exit 1; }
@@ -81,7 +95,8 @@ jobs:
         run: |
           set -o pipefail
           export PATH=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
-          time make -C k O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+          K=$PWD/tree/kernel/msm-4.19
+          time make -C $K O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image 2>&1 | tee build.log
           ls -la out/arch/arm64/boot/Image
 
