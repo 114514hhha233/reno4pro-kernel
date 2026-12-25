@@ -1,6 +1,7 @@
 name: build-reno4pro-kernel
 
-# 第1步（最小闭环）：OPPO 官方 Reno4 5G (SM7250/lito, 4.19.157) 源码
+# 第2步：OPPO Reno4 5G (SM7250/lito) 4.19.157 源码树合并上游 Linux v4.19.325
+#  （fork 分支 work/4.19.325-merge，冲突处保留 OPPO/CAF 行为；SUBLEVEL 固定 157 保持 4.19.157-perf+）
 #  + 原厂 /proc/config.gz 配置（仅关闭 MODULE_SIG_FORCE）
 #  + 原厂同款工具链：Snapdragon LLVM 10.0.7 (clang) + GCC 4.9 预编译 GNU binutils 2.27 (as/ld)
 #  -> 产出 arch/arm64/boot/Image、kernel.release、Module.symvers、System.map
@@ -71,8 +72,8 @@ jobs:
         run: |
           set -e
           mkdir -p tree/kernel tree/vendor
-          git clone --depth 1 -b oppo/sm7250_s_12.1_reno4_5g \
-            https://github.com/oppo-source/android_kernel_oppo_sm7250.git tree/kernel/msm-4.19
+          git clone --depth 1 -b work/4.19.325-merge \
+            https://github.com/114514hhha233/android_kernel_oppo_sm7250.git tree/kernel/msm-4.19
           git clone --depth 1 -b oppo/sm7250_s_12.1_reno4_5g \
             https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm7250.git km
           git -C tree/kernel/msm-4.19 log --oneline -1
@@ -164,7 +165,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reno4pro-kernel-4.19.157-stock
+          name: reno4pro-kernel-4.19.325-merge
           path: |
             out/arch/arm64/boot/Image
             out/include/config/kernel.release
