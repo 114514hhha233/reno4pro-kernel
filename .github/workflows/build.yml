@@ -2,7 +2,7 @@ name: build-reno4pro-kernel
 
 # 第1步（最小闭环）：OPPO 官方 Reno4 5G (SM7250/lito, 4.19.157) 源码
 #  + 原厂 /proc/config.gz 配置（仅关闭 MODULE_SIG_FORCE）
-#  + 原厂同款工具链 Snapdragon LLVM 10.0.7 for Android NDK + GNU binutils
+#  + 原厂同款工具链：Snapdragon LLVM 10.0.7 (clang) + GCC 4.9 预编译 GNU binutils 2.27 (as/ld)
 #  -> 产出 arch/arm64/boot/Image、kernel.release、Module.symvers、System.map
 #
 # 目录布局必须模拟 OPPO 的 AOSP 树：内核树里的很多符号链接写死了
@@ -17,10 +17,6 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
-    env:
-      # 用 SDCLANG 10.0.7 自带的 LLVM 链接器/工具链（GNU ld 2.38 会把 .bss.rtic 放到 4GB 外/与 -shared 语义冲突）
-      KMAKE_TOOLS: LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf OBJSIZE=llvm-size STRIP=llvm-strip
-
     steps:
       - name: 取出本仓库
         uses: actions/checkout@v4
@@ -53,7 +49,23 @@ jobs:
           for t in llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-size llvm-strip ld.lld; do
             test -x "$SCDIR/bin/$t" || { echo "missing $t"; exit 1; }
           done
-          aarch64-linux-gnu-ld --version | head -1
+
+      - name: 下载原厂同款 GNU binutils 2.27（AOSP GCC 4.9 预编译，banner 与 stock 一致）
+        run: |
+          set -e
+          GBIN=$RUNNER_TEMP/gcc49/bin
+          mkdir -p "$GBIN"
+          BASE=https://raw.githubusercontent.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/lineage-19.1/bin
+          for t in ar as nm objcopy objdump readelf size strip elfedit; do
+            curl -fsSL -o "$GBIN/aarch64-linux-gnu-$t" "$BASE/aarch64-linux-android-$t"
+            chmod +x "$GBIN/aarch64-linux-gnu-$t"
+          done
+          curl -fsSL -o "$GBIN/aarch64-linux-gnu-ld" "$BASE/aarch64-linux-android-ld.bfd"
+          chmod +x "$GBIN/aarch64-linux-gnu-ld"
+          echo "GCC49=$RUNNER_TEMP/gcc49" >> $GITHUB_ENV
+          "$GBIN/aarch64-linux-gnu-ld" --version | head -1
+          "$GBIN/aarch64-linux-gnu-as" --version | head -1
+          "$GBIN/aarch64-linux-gnu-ld" --version | grep -q "binutils-2.27-bd24d23f"
 
       - name: 按 AOSP 布局摆放 OPPO 官方源码（Reno4 5G 分支）+ modules/devicetree
         run: |
@@ -100,18 +112,14 @@ jobs:
           for b in bad: print('  BROKEN', b)
           EOF
 
-      - name: 套用原厂 /proc/config.gz 配置（仅关 MODULE_SIG_FORCE）+ olddefconfig
+      - name: 套用原厂 /proc/config.gz 配置（仅关 MODULE_SIG_FORCE，其余保持原样）+ olddefconfig
         run: |
           set -e
-          export PATH=$SDCLANG/bin:$PATH
+          export PATH=$GCC49/bin:$SDCLANG/bin:$PATH
           K=$PWD/tree/kernel/msm-4.19
           mkdir -p out
           cp configs/reno4pro_stock.config out/.config
           sed -i 's/^CONFIG_MODULE_SIG_FORCE=y/# CONFIG_MODULE_SIG_FORCE is not set/' out/.config
-          # 原厂构建时 section mismatch 检查未拦截（大概率在内部构建命令里放行了），独立构建下改为只告警不致命；
-          # 该项只影响 modpost 的告警策略，不改任何代码/ABI
-          sed -i 's/^# CONFIG_SECTION_MISMATCH_WARN_ONLY is not set/CONFIG_SECTION_MISMATCH_WARN_ONLY=y/' out/.config
-          grep -n "SECTION_MISMATCH" out/.config || true
           make -C $K O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- olddefconfig 2>&1 | tee olddefconfig.log
           echo "=== config diff (stock -> final) ==="
@@ -126,54 +134,13 @@ jobs:
           # 原厂 .ko vermagic 写死 4.19.157-perf+，release 必须完全一致
           test "$REL" = "4.19.157-perf+" || { echo "!! kernelrelease 与 4.19.157-perf+ 不符，停止"; exit 1; }
 
-      - name: 修补 gsi_write_channel_scratch 的 CRC 占位（genksyms 解析该 union 参数失败 → __crc_ 为未定义 weak；按传统 GNU ld 语义显式定为绝对值 0，保持 __kcrctab 并行布局）
-        run: |
-          python3 - <<'EOF'
-          p = "tree/kernel/msm-4.19/drivers/platform/msm/gsi/gsi.c"
-          s = open(p).read()
-          old = "EXPORT_SYMBOL(gsi_write_channel_scratch);"
-          new = (
-              '#ifdef CONFIG_MODVERSIONS\n'
-              '__asm__(".weak __crc_gsi_write_channel_scratch\\n"\n'
-              '        ".set __crc_gsi_write_channel_scratch, 0\\n");\n'
-              '#endif\n'
-              + old
-          )
-          assert s.count(old) == 1, s.count(old)
-          open(p, "w").write(s.replace(old, new))
-          print("patched gsi_write_channel_scratch CRC placeholder = 0")
-          EOF
-
-      - name: 修补 vmlinux.lds.S：把 OPPO 的 .bss.rtic 段并入主 .bss（原脚本放在 STABS_DEBUG 之后，lld 下被放到地址 0 导致 selinux_state 等 ADR 重定位越界）
-        run: |
-          python3 - <<'EOF'
-          p = "tree/kernel/msm-4.19/arch/arm64/kernel/vmlinux.lds.S"
-          s = open(p).read()
-          old_tail = "\t.bss : {\t\t\t/* bss segment\t\t*/\n         RTIC_BSS\n\t}\n"
-          assert s.count(old_tail) == 1, s.count(old_tail)
-          s = s.replace(old_tail, "")
-          old_def = "#define RTIC_BSS\t\t\t\t\t\\\n"
-          assert s.count(old_def) == 1, s.count(old_def)
-          new_def = (
-              "#undef BSS_FIRST_SECTIONS\n"
-              "#define BSS_FIRST_SECTIONS \\\n"
-              "\t. = ALIGN(PAGE_SIZE); \\\n"
-              "\tKEEP(*(.bss.rtic)); \\\n"
-              "\t. = ALIGN(PAGE_SIZE);\n\n"
-              + old_def
-          )
-          s = s.replace(old_def, new_def, 1)
-          open(p, "w").write(s)
-          print("patched vmlinux.lds.S: .bss.rtic moved into main .bss")
-          EOF
-
       - name: 编译 Image
         run: |
           set -o pipefail
-          export PATH=$SDCLANG/bin:$PATH
+          export PATH=$GCC49/bin:$SDCLANG/bin:$PATH
           K=$PWD/tree/kernel/msm-4.19
           time make -C $K O=$PWD/out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- $KMAKE_TOOLS -j$(nproc) Image 2>&1 | tee build.log
+            CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image 2>&1 | tee build.log
           ls -la out/arch/arm64/boot/Image
 
       - name: 自检产物
@@ -189,6 +156,10 @@ jobs:
           echo "=== 关键符号抽查 ==="
           grep -m5 -E " bpf_prog_load$| bpf_map_create$| nf_conntrack" out/System.map | head -5 || true
 
+      - name: 导出最终 .config
+        if: always()
+        run: cp out/.config config_final.txt || true
+
       - name: 上传产物
         if: always()
         uses: actions/upload-artifact@v4
@@ -199,7 +170,7 @@ jobs:
             out/include/config/kernel.release
             out/Module.symvers
             out/System.map
-            out/.config
+            config_final.txt
             build.log
             olddefconfig.log
             kernelrelease.txt
