@@ -39,6 +39,12 @@ jobs:
             git clone --depth 1 https://github.com/sticpaper/Snapdragon-LLVM-ARM-Compiler-10.0.7-for-Android-NDK.git "$SCDIR"
           fi
           echo "SDCLANG=$SCDIR" >> $GITHUB_ENV
+          # SDCLANG 10 链接旧版 libtinfo.so.5，Ubuntu 22.04 只有 libtinfo.so.6，做兼容软链
+          if ! ldconfig -p | grep -q 'libtinfo\.so\.5 '; then
+            mkdir -p "$SCDIR/compat"
+            ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 "$SCDIR/compat/libtinfo.so.5"
+            echo "LD_LIBRARY_PATH=$SCDIR/compat${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> $GITHUB_ENV
+          fi
           "$SCDIR/bin/clang" --version | head -3
           "$SCDIR/bin/clang" --version | grep -q "clang version 10.0.7 for Android NDK"
           "$SCDIR/bin/ld.lld" --version | head -1
