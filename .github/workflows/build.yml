@@ -99,6 +99,16 @@ jobs:
           ln -sfn ../../../vendor/oplus/kernel/network $K/net/oplus_modules
           ln -sfn ../../../../../vendor/oplus/kernel/wakelock_profiler $K/drivers/soc/oplus/owakelock
           ln -sfn ../../../../../vendor/oplus/kernel/wakelock_profiler/oplus_wakelock_profiler.h $K/include/soc/oplus/oplus_wakelock_profiler.h
+          # 上游 4.19.325 genhd.h 的 device_add_disk() 新增第 3 个 groups 参数；OPPO 外置 ommc 模块仍按 2 参调用
+          python3 - <<'EOF'
+          p = "tree/vendor/oplus/kernel_4.19/mmc/core/block.c"
+          s = open(p).read()
+          old = "device_add_disk(md->parent, md->disk);"
+          new = "device_add_disk(md->parent, md->disk, NULL);"
+          assert s.count(old) == 1, s.count(old)
+          open(p, "w").write(s.replace(old, new))
+          print("patched vendor mmc device_add_disk -> 3 args")
+          EOF
           # Android 构建里 soong_config 会把 oplus_native_features.mk 里的特性变量导出到环境，
           # 子目录 Makefile（mm/net/oufs 等）靠它们决定是否编入 OPPO 模块实现；独立构建必须手动导出，
           # 否则会只编 weak stub，链接时报 process_reclaim/router_boost/ufsf_* 等未定义
